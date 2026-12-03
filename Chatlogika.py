@@ -1,198 +1,200 @@
+import queue
+import socket
+import threading
+
 import customtkinter as ctk
+
+HOST = "127.0.0.1"
+PORT = 1488
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
-ROLES = {
-    "Учасник": {"level": 1, "color": "#A0A8B0", "badge": "[Учасник]"},
-    "Модератор": {"level": 2, "color": "#3B8ED0", "badge": "[Модератор]"},
-    "Адмін": {"level": 3, "color": "#E05252", "badge": "[Адмін]"},
-}
 
+class ChatApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("РП-чат")
+        self.geometry("720x520")
+        self.minsize(520, 380)
 
-class RoleChatApp(ctk.CTk):
-    def init(self):
-        super().init()
-        self.title("Чат із ролями — CustomTkinter")
-        self.geometry("760x500")
+        self.sock = None
+        self.incoming = queue.Queue()
+        self.connected = False
 
-        self.current_user = "Гравець_1"
-        self.current_role = "Учасник"
-        self.muted_users = set()
+        self.login_frame = None
+        self.chat_frame = None
+        self.build_login()
 
-        self.grid_columnconfigure(0, weight=3)
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(100, self.process_queue)
 
-        # Верхня панель: вибір імені та ролі для тесту
-        top_bar = ctk.CTkFrame(self)
-        top_bar.grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 5), sticky="ew")
+    # ---------- Вікно входу ----------
+    def build_login(self):
+        self.login_frame = ctk.CTkFrame(self)
+        self.login_frame.pack(expand=True)
 
-        ctk.CTkLabel(top_bar, text="Нік:").pack(side="left", padx=(10, 4))
-        self.nick_entry = ctk.CTkEntry(top_bar, width=140)
-        self.nick_entry.insert(0, self.current_user)
-        self.nick_entry.pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(self.login_frame, text="Вхід у РП-чат",
+                     font=ctk.CTkFont(size=22, weight="bold")).pack(padx=40, pady=(30, 15))
 
-        ctk.CTkLabel(top_bar, text="Роль:").pack(side="left", padx=(0, 4))
-        self.role_menu = ctk.CTkOptionMenu(
-            top_bar,
-            values=list(ROLES.keys()),
-            command=self.on_role_change,
-            width=140,
-        )
-        self.role_menu.set(self.current_role)
-        self.role_menu.pack(side="left", padx=(0, 10))
+        self.nick_entry = ctk.CTkEntry(self.login_frame, width=240, placeholder_text="Ваш нік")
+        self.nick_entry.pack(pady=5)
 
-        self.clear_btn = ctk.CTkButton(
-            top_bar, text="Очистити чат", width=110, command=self.clear_chat
-        )
-        self.clear_btn.pack(side="right", padx=10)
+        self.host_entry = ctk.CTkEntry(self.login_frame, width=240, placeholder_text="Сервер")
+        self.host_entry.insert(0, HOST)
+        self.host_entry.pack(pady=5)
 
-        # Стрічка повідомлень
-        self.chat_feed = ctk.CTkScrollableFrame(self, label_text="Повідомлення")
-        self.chat_feed.grid(row=1, column=0, padx=(10, 5), pady=5, sticky="nsew")
+        self.port_entry = ctk.CTkEntry(self.login_frame, width=240, placeholder_text="Порт")
+        self.port_entry.insert(0, str(PORT))
+        self.port_entry.pack(pady=5)
 
-        # Бічна панель учасників і модерації
-        side_panel = ctk.CTkFrame(self)
-        side_panel.grid(row=1, column=1, padx=(5, 10), pady=5, sticky="nsew")
-        ctk.CTkLabel(side_panel, text="Учасники", font=ctk.CTkFont(weight="bold")).pack(
-            pady=(10, 6)
-        )
+        self.error_label = ctk.CTkLabel(self.login_frame, text="", text_color="#ff6b6b")
+        self.error_label.pack(pady=(5, 0))
 
-        self.users_list = ctk.CTkFrame(side_panel, fg_color="transparent")
-        self.users_list.pack(fill="both", expand=True, padx=8)
+        ctk.CTkButton(self.login_frame, text="Увійти", width=240,
+                      command=self.connect).pack(padx=40, pady=(10, 30))
 
-        self.sample_users = [
-            ("Олена", "Адмін"),
-            ("Макс", "Модератор"),
-            ("Гравець_1", "Учасник"),
-        ]
-        self.refresh_users_panel()
+        self.nick_entry.bind("<Return>", lambda e: self.connect())
+        self.nick_entry.focus()
 
-        # Нижній рядок введення
-        bottom_bar = ctk.CTkFrame(self)
-        bottom_bar.grid(row=2, column=0, columnspan=2, padx=10, pady=(5, 10), sticky="ew")
-        bottom_bar.grid_columnconfigure(0, weight=1)
+    # ---------- Вікно чату ----------
+    def build_chat(self):
+        self.chat_frame = ctk.CTkFrame(self)
+        self.chat_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        self.chat_frame.grid_rowconfigure(0, weight=1)
+        self.chat_frame.grid_columnconfigure(0, weight=1)
 
-        self.msg_entry = ctk.CTkEntry(bottom_bar, placeholder_text="Напиши повідомлення...")
-        self.msg_entry.grid(row=0, column=0, padx=(10, 6), pady=8, sticky="ew")
-        self.msg_entry.bind("<Return>", lambda event: self.send_message())
+        self.textbox = ctk.CTkTextbox(self.chat_frame, wrap="word", state="disabled")
+        self.textbox.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 8))
 
-        self.send_btn = ctk.CTkButton(bottom_bar, text="Надіслати", width=100, command=self.send_message)
-        self.send_btn.grid(row=0, column=1, padx=(0, 10), pady=8)
+        # Кольорові теги (tag_config звертається до внутрішнього tkinter.Text)
+        self.textbox.tag_config("system", foreground="#f1c40f")
+        self.textbox.tag_config("private", foreground="#c39bd3")
+        self.textbox.tag_config("action", foreground="#58d68d")
+        self.textbox.tag_config("dice", foreground="#5dade2")
+        self.textbox.tag_config("admin", foreground="#ff6b6b")
+        self.textbox.tag_config("moderator", foreground="#f39c12")
 
-        self.add_system_message("Чат запущено. Змінюй роль зверху, щоб перевірити права.")
+        self.msg_entry = ctk.CTkEntry(self.chat_frame,
+                                      placeholder_text="Повідомлення або /команда (/help)")
+        self.msg_entry.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        self.msg_entry.bind("<Return>", lambda e: self.send_message())
 
-    def on_role_change(self, new_role: str):
-        self.current_role = new_role
-        self.add_system_message(f"Твоя поточна роль: {new_role}")
-        self.refresh_users_panel()
+        ctk.CTkButton(self.chat_frame, text="Надіслати", width=100,
+                      command=self.send_message).grid(row=1, column=1)
 
-    def has_permission(self, required_level: int) -> bool:
-        return ROLES[self.current_role]["level"] >= required_level
+        self.msg_entry.focus()
+
+    # ---------- Підключення ----------
+    def connect(self):
+        nick = self.nick_entry.get().strip()
+        host = self.host_entry.get().strip() or HOST
+        try:
+            port = int(self.port_entry.get().strip() or PORT)
+        except ValueError:
+            self.error_label.configure(text="Порт має бути числом.")
+            return
+
+        if not nick or len(nick) > 20 or " " in nick:
+            self.error_label.configure(text="Нік: 1–20 символів, без пробілів.")
+            return
+
+        try:
+            self.sock = socket.create_connection((host, port), timeout=5)
+            self.sock.settimeout(None)
+        except OSError:
+            self.error_label.configure(text="Не вдалося підключитися до сервера.")
+            return
+
+        self.connected = True
+        # Сервер надсилає "NICK?" — відповідаємо одразу, відповідь буде першим рядком
+        self.send_raw(nick)
+
+        self.login_frame.destroy()
+        self.build_chat()
+
+        threading.Thread(target=self.receive_loop, daemon=True).start()
+
+    # ---------- Мережа ----------
+    def send_raw(self, text):
+        try:
+            self.sock.sendall((text + "\n").encode("utf-8"))
+        except OSError:
+            self.connected = False
+
+    def receive_loop(self):
+        buf = b""
+        try:
+            while True:
+                data = self.sock.recv(4096)
+                if not data:
+                    break
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self.incoming.put(line.decode("utf-8", errors="replace"))
+        except OSError:
+            pass
+        self.incoming.put(None)  # сигнал розриву з'єднання
 
     def send_message(self):
-        nick = self.nick_entry.get().strip() or "Анонім"
         text = self.msg_entry.get().strip()
-        if not text:
+        if not text or not self.connected:
             return
-
-        if nick in self.muted_users:
-            self.add_system_message(f"{nick} зараз у муті й не може писати.")
-            return
-# Підтримка простих команд модерації/адміна
-        if text.startswith("/mute "):
-            target = text.removeprefix("/mute ").strip()
-            if not self.has_permission(2):
-                self.add_system_message("Помилка: мутити можуть лише Модератор і Адмін.")
-                return
-            self.muted_users.add(target)
-            self.add_system_message(f"Користувача {target} замучено.")
-            self.msg_entry.delete(0, "end")
-            self.refresh_users_panel()
-            return
-
-        role_info = ROLES[self.current_role]
-        row = ctk.CTkFrame(self.chat_feed, fg_color="transparent")
-        row.pack(fill="x", pady=2, padx=4, anchor="w")
-
-        badge = ctk.CTkLabel(
-            row,
-            text=f"{role_info['badge']} {nick}:",
-            text_color=role_info["color"],
-            font=ctk.CTkFont(weight="bold"),
-        )
-        badge.pack(side="left", padx=(0, 6))
-
-        body = ctk.CTkLabel(row, text=text, wraplength=420, justify="left")
-        body.pack(side="left")
-
+        self.send_raw(text)
         self.msg_entry.delete(0, "end")
 
-    def add_system_message(self, text: str):
-        lbl = ctk.CTkLabel(
-            self.chat_feed,
-            text=f"— {text} —",
-            text_color="#8E96A0",
-            font=ctk.CTkFont(size=12, slant="italic"),
-        )
-        lbl.pack(pady=3)
+    # ---------- Оновлення інтерфейсу (лише з головного потоку) ----------
+    def process_queue(self):
+        try:
+            while True:
+                line = self.incoming.get_nowait()
+                if line is None:
+                    self.connected = False
+                    self.append("[СИСТЕМА] З'єднання з сервером втрачено.", "system")
+                elif line != "NICK?":
+                    self.append(line, self.pick_tag(line))
+        except queue.Empty:
+            pass
+        self.after(100, self.process_queue)
 
-    def clear_chat(self):
-        if not self.has_permission(3):
-            self.add_system_message("Помилка: очистити чат може лише Адмін.")
+    @staticmethod
+    def pick_tag(line):
+        if line.startswith("[СИСТЕМА]") or line.startswith("Онлайн:") or line.startswith("Команди:"):
+            return "system"
+        if line.startswith("[Приватно"):
+            return "private"
+        if line.startswith("* "):
+            return "action"
+        if line.startswith("🎲"):
+            return "dice"
+        if line.startswith("[Адмін]"):
+            return "admin"
+        if line.startswith("[Модератор]"):
+            return "moderator"
+        return None
+
+    def append(self, text, tag=None):
+        if not hasattr(self, "textbox"):
             return
-        for widget in self.chat_feed.winfo_children():
-            widget.destroy()
-        self.add_system_message("Історію чату очищено адміністратором.")
-
-    def refresh_users_panel(self):
-        for widget in self.users_list.winfo_children():
-            widget.destroy()
-
-        nick = self.nick_entry.get().strip() or "Гравець_1"
-        active_list = [(nick, self.current_role)] + [
-            u for u in self.sample_users if u[0] != nick
-        ]
-
-        for user_name, role_name in active_list:
-            info = ROLES[role_name]
-            status = " [MUTED]" if user_name in self.muted_users else ""
-            item = ctk.CTkFrame(self.users_list)
-            item.pack(fill="x", pady=3)
-
-            lbl = ctk.CTkLabel(
-                item,
-                text=f"{user_name}{status}\n{role_name}",
-                text_color=info["color"],
-                justify="left",
-                anchor="w",
-            )
-            lbl.pack(side="left", padx=8, pady=4)
-
-            if self.has_permission(2) and user_name != nick:
-                btn_text = "Unmute" if user_name in self.muted_users else "Mute"
-                btn = ctk.CTkButton(
-                    item,
-                    text=btn_text,
-                    width=60,
-                    height=24,
-                    command=lambda u=user_name: self.toggle_mute(u),
-                )
-                btn.pack(side="right", padx=6)
-
-    def toggle_mute(self, user_name: str):
-        if not self.has_permission(2):
-            return
-        if user_name in self.muted_users:
-            self.muted_users.remove(user_name)
-            self.add_system_message(f"З {user_name} знято мут.")
+        self.textbox.configure(state="normal")
+        if tag:
+            self.textbox.insert("end", text + "\n", tag)
         else:
-            self.muted_users.add(user_name)
-            self.add_system_message(f"{user_name} отримав мут.")
-        self.refresh_users_panel()
+            self.textbox.insert("end", text + "\n")
+        self.textbox.configure(state="disabled")
+        self.textbox.see("end")
+
+    def on_close(self):
+        self.connected = False
+        if self.sock:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.sock.close()
+        self.destroy()
 
 
-if __name__ == "main":
-    app = RoleChatApp()
-    app.mainloop()
+if __name__ == "__main__":
+    ChatApp().mainloop()
